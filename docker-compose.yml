@@ -1,6 +1,23 @@
 version: '3.8'
 
 services:
+  # Redis 缓存
+  redis:
+    image: redis:7-alpine
+    container_name: ai-sdk-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ai-sdk-network
+
+  # 应用服务
   unified-ai-sdk:
     build:
       context: .
@@ -14,7 +31,11 @@ services:
       - CLAUDE_API_KEY=${CLAUDE_API_KEY}
       - CODEX_API_KEY=${CODEX_API_KEY}
       - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - REDIS_URL=redis://redis:6379
       - CORS_ORIGIN=*
+    depends_on:
+      redis:
+        condition: service_healthy
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
@@ -28,3 +49,6 @@ services:
 networks:
   ai-sdk-network:
     driver: bridge
+
+volumes:
+  redis-data:

@@ -1,5 +1,16 @@
-import React, { useState, useCallback } from 'react';
-import { executeTask, executePreset, getPresets } from '../services/api';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import {
+  executeTask,
+  executePreset,
+  getPresets,
+  ws,
+  wsConnect,
+  wsSubscribeTask,
+  wsOnProgress,
+  wsOnCompleted,
+  wsOnConnected,
+  TaskProgress,
+} from '../services/api';
 import InputPanel from '../components/InputPanel';
 import ModelSelector from '../components/ModelSelector';
 import OutputPanel from '../components/OutputPanel';
@@ -23,6 +34,11 @@ interface TaskResponse {
   };
 }
 
+interface ProgressState {
+  taskId: string;
+  progresses: TaskProgress[];
+}
+
 function App() {
   const [input, setInput] = useState('');
   const [selectedModels, setSelectedModels] = useState<ModelType[]>(['claude']);
@@ -30,8 +46,40 @@ function App() {
   const [mode, setMode] = useState<'parallel' | 'sequential'>('parallel');
   const [preset, setPreset] = useState<string>('');
   const [results, setResults] = useState<TaskResponse | null>(null);
+  const [progress, setProgress] = useState<ProgressState | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const progressRef = useRef<Map<string, TaskProgress[]>>(new Map());
+
+  // WebSocket 连接
+  useEffect(() => {
+    wsConnect();
+
+    const unsubConnected = wsOnConnected((data) => {
+      setWsConnected(data.connected);
+    });
+
+    const unsubProgress = wsOnProgress((data) => {
+      const taskId = data.taskId;
+      if (!progressRef.current.has(taskId)) {
+        progressRef.current.set(taskId, []);
+      }
+      progressRef.current.get(taskId)!.push(data);
+
+      // 更新 UI
+      setProgress({
+        taskId,
+        progresses: progressRef.current.get(taskId)!,
+      });
+    });
+
+    return () => {
+      unsubConnected();
+      unsubProgress();
+      ws.close();
+    };
+  }, []);
 
   const handleModelToggle = useCallback((model: ModelType) => {
     setSelectedModels((prev) =>
@@ -39,7 +87,7 @@ function App() {
         ? prev.filter((m) => m !== model)
         : [...prev, model]
     );
-    setPreset(''); // 清除预设选择
+    setPreset('');
   }, []);
 
   const handleSubmit = async () => {
@@ -50,6 +98,9 @@ function App() {
 
     setLoading(true);
     setError(null);
+    setResults(null);
+    setProgress(null);
+    progressRef.current.clear();
 
     try {
       let response: TaskResponse;
@@ -78,7 +129,12 @@ function App() {
     <div className="app">
       <header className="header">
         <h1>🤖 Unified AI SDK Web Platform</h1>
-        <p>多模型聚合开发平台 (Claude + Codex + Gemini)</p>
+        <p>
+          多模型聚合开发平台 (Claude + Codex + Gemini)
+          <span className={`ws-status ${wsConnected ? 'connected' : ''}`}>
+            {wsConnected ? '● WebSocket 已连接' : '○ WebSocket 未连接'}
+          </span>
+        </p>
       </header>
 
       <main className="main">
@@ -110,6 +166,30 @@ function App() {
           {error && <div className="error-message">{error}</div>}
         </div>
 
+        {/* 实时进度显示 */}
+        {progress && progress.progresses.length > 0 && (
+          <div className="progress-section">
+            <h3>📊 实时进度</h3>
+            <div className="progress-list">
+              {progress.progresses.map((p, index) => (
+                <div
+                  key={index}
+                  className={`progress-item ${p.status}`}
+                >
+                  <span className="progress-model">{p.model}</span>
+                  <span className="progress-message">{p.message}</span>
+                  {p.status === 'completed' && p.data && (
+                    <span className="progress-latency">
+                      {p.data.latency}ms
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 结果展示 */}
         {results && (
           <div className="output-section">
             <div className="meta-info">
